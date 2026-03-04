@@ -1,0 +1,59 @@
+name: Manual Android Actions
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_lint:
+        description: "Run Android lint"
+        required: false
+        default: true
+        type: boolean
+      run_unit_tests:
+        description: "Run unit tests"
+        required: false
+        default: true
+        type: boolean
+      run_assemble_debug:
+        description: "Build debug APK"
+        required: false
+        default: true
+        type: boolean
+      extra_gradle_task:
+        description: "Optional extra Gradle task (e.g. :app:connectedDebugAndroidTest)"
+        required: false
+        type: string
+
+jobs:
+  android:
+    name: Run selected Android actions
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x gradlew
+
+      - name: Run lint
+        if: ${{ inputs.run_lint }}
+        run: ./gradlew :app:lint
+
+      - name: Run unit tests
+        if: ${{ inputs.run_unit_tests }}
+        run: ./gradlew :app:test
+
+      - name: Assemble debug APK
+        if: ${{ inputs.run_assemble_debug }}
+        run: ./gradlew :app:assembleDebug
+
+      - name: Run extra Gradle task
+        if: ${{ inputs.extra_gradle_task != '' }}
+        run: ./gradlew ${{ inputs.extra_gradle_task }}
