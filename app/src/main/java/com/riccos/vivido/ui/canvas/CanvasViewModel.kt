@@ -471,6 +471,9 @@ class CanvasViewModel(
         }
     }
 
+    private var lastCursorBroadcastTime = 0L
+    private val CURSOR_BROADCAST_THROTTLE_MS = 16L // ~60fps
+
     fun onDrawMove(x: Float, y: Float) {
         val state = _uiState.value
         val snappedX = snap(x)
@@ -479,7 +482,6 @@ class CanvasViewModel(
         if (state.currentTool == DrawingTool.ERASER_STROKE) {
             val elementToErase = CollisionUtils.findTappedElement(x, y, _elements.toList())
             if (elementToErase != null) {
-                pushAction(CanvasAction.Delete(listOf(elementToErase)))
                 _elements.remove(elementToErase)
                 viewModelScope.launch {
                     canvasRepository.deleteElement(elementToErase.id)
@@ -489,93 +491,12 @@ class CanvasViewModel(
         }
 
         if (state.currentTool == DrawingTool.SELECT) {
-            val start = selectionStartOffset ?: return
-
-            if (state.activeHandle != TransformationHandle.NONE) {
-                val elementBefore = elementsBeforeMove.firstOrNull() ?: return
-                val id = elementBefore.id
-                val index = _elements.indexOfFirst { it.id == id }
-                if (index == -1) return
-
-                val deltaX = x - start.x
-                val deltaY = y - start.y
-
-                val updatedElement = when (elementBefore) {
-                    is CanvasElement.Rect -> {
-                        when (state.activeHandle) {
-                            TransformationHandle.BOTTOM_RIGHT -> elementBefore.copy(width = elementBefore.width + deltaX, height = elementBefore.height + deltaY)
-                            TransformationHandle.TOP_LEFT -> elementBefore.copy(x = elementBefore.x + deltaX, y = elementBefore.y + deltaY, width = elementBefore.width - deltaX, height = elementBefore.height - deltaY)
-                            TransformationHandle.TOP_RIGHT -> elementBefore.copy(y = elementBefore.y + deltaY, width = elementBefore.width + deltaX, height = elementBefore.height - deltaY)
-                            TransformationHandle.BOTTOM_LEFT -> elementBefore.copy(x = elementBefore.x + deltaX, width = elementBefore.width - deltaX, height = elementBefore.height + deltaY)
-                            else -> elementBefore
-                        }
-                    }
-                    is CanvasElement.Circle -> {
-                        val dx = x - elementBefore.centerX
-                        val dy = y - elementBefore.centerY
-                        val newRadius = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
-                        elementBefore.copy(radius = newRadius)
-                    }
-                    is CanvasElement.Image -> {
-                         when (state.activeHandle) {
-                            TransformationHandle.BOTTOM_RIGHT -> elementBefore.copy(width = elementBefore.width + deltaX, height = elementBefore.height + deltaY)
-                            else -> elementBefore
-                        }
-                    }
-                    else -> elementBefore
-                }
-                _elements[index] = updatedElement
-                return
-            }
-
-            if (initialElementOffsets.isNotEmpty()) { // We are moving elements
-                val dragDelta = Offset(x, y) - start
-                state.selectedElementIds.forEach { id ->
-                    val initialOffset = initialElementOffsets[id] ?: return@forEach
-                    val newOffset = initialOffset + dragDelta
-                    val snappedOffset = Offset(snap(newOffset.x), snap(newOffset.y))
-                    
-                    val index = _elements.indexOfFirst { it.id == id }
-                    if (index == -1) return@forEach
-
-                    val oldElement = _elements[index]
-                    val updatedElement = when (oldElement) {
-                        is CanvasElement.Rect -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
-                        is CanvasElement.Circle -> oldElement.copy(centerX = snappedOffset.x, centerY = snappedOffset.y)
-                        is CanvasElement.StickyNote -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
-                        is CanvasElement.Text -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
-                        is CanvasElement.Image -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
-                        is CanvasElement.Path -> {
-                            val deltaX = snappedOffset.x - initialOffset.x
-                            val deltaY = snappedOffset.y - initialOffset.y
-                            oldElement.copy(points = oldElement.points.map { Point(it.x + deltaX, it.y + deltaY) })
-                        }
-                        is CanvasElement.Arrow -> {
-                            val deltaX = snappedOffset.x - initialOffset.x
-                            val deltaY = snappedOffset.y - initialOffset.y
-                            oldElement.copy(
-                                startX = snappedOffset.x,
-                                startY = snappedOffset.y,
-                                endX = oldElement.endX + deltaX,
-                                endY = oldElement.endY + deltaY
-                            )
-                        }
-                    }
-                    _elements[index] = updatedElement
-                }
-
-            } else { // We are drawing a selection box
-                 _uiState.update { it.copy(selectionRect = Rect(start.x, start.y, x, y).normalize()) }
-            }
+            handleSelectionMove(x, y, state)
             return
         }
 
         if (state.currentTool == DrawingTool.LASER_POINTER) {
-            viewModelScope.launch {
-                canvasRepository.sendCursor(
-                    CursorPosition(state.userId, state.roomId, state.userName, x, y, Color.Red.toArgb())
-                )
-            }
+            broadcastCursor(x, y, Color.Red)
             return
         }
 
@@ -585,7 +506,15 @@ class CanvasViewModel(
 
         val element = _elements[index]
         val updatedElement: CanvasElement? = when (element) {
-            is CanvasElement.Path -> element.copy(points = element.points + Point(snappedX, snappedY))
+            is CanvasElement.Path -> {
+                // Avoid adding duplicate points
+                val lastPoint = element.points.lastOrNull()
+                if (lastPoint != null && lastPoint.x == snappedX && lastPoint.y == snappedY) {
+                    null
+                } else {
+                    element.copy(points = element.points + Point(snappedX, snappedY))
+                }
+            }
             is CanvasElement.Rect -> element.copy(width = snappedX - element.x, height = snappedY - element.y)
             is CanvasElement.Circle -> {
                 val dx = snappedX - element.centerX
@@ -599,23 +528,108 @@ class CanvasViewModel(
 
         if (updatedElement != null) {
             _elements[index] = updatedElement
-            // No action push here, we do it in onDrawEnd to avoid spamming the undo stack
-            viewModelScope.launch {
-                canvasRepository.updateElement(updatedElement)
-            }
         }
 
-        viewModelScope.launch {
-            canvasRepository.sendCursor(
-                CursorPosition(
-                    userId = state.userId,
-                    roomId = state.roomId,
-                    userName = state.userName,
-                    x = x,
-                    y = y,
-                    color = state.currentColor.toArgb()
+        broadcastCursor(x, y, state.currentColor)
+    }
+
+    private fun handleSelectionMove(x: Float, y: Float, state: CanvasUiState) {
+        val start = selectionStartOffset ?: return
+
+        if (state.activeHandle != TransformationHandle.NONE) {
+            val elementBefore = elementsBeforeMove.firstOrNull() ?: return
+            val id = elementBefore.id
+            val index = _elements.indexOfFirst { it.id == id }
+            if (index == -1) return
+
+            val deltaX = x - start.x
+            val deltaY = y - start.y
+
+            val updatedElement = when (elementBefore) {
+                is CanvasElement.Rect -> {
+                    when (state.activeHandle) {
+                        TransformationHandle.BOTTOM_RIGHT -> elementBefore.copy(width = elementBefore.width + deltaX, height = elementBefore.height + deltaY)
+                        TransformationHandle.TOP_LEFT -> elementBefore.copy(x = elementBefore.x + deltaX, y = elementBefore.y + deltaY, width = elementBefore.width - deltaX, height = elementBefore.height - deltaY)
+                        TransformationHandle.TOP_RIGHT -> elementBefore.copy(y = elementBefore.y + deltaY, width = elementBefore.width + deltaX, height = elementBefore.height - deltaY)
+                        TransformationHandle.BOTTOM_LEFT -> elementBefore.copy(x = elementBefore.x + deltaX, width = elementBefore.width - deltaX, height = elementBefore.height + deltaY)
+                        else -> elementBefore
+                    }
+                }
+                is CanvasElement.Circle -> {
+                    val dx = x - elementBefore.centerX
+                    val dy = y - elementBefore.centerY
+                    val newRadius = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                    elementBefore.copy(radius = newRadius)
+                }
+                is CanvasElement.Image -> {
+                     when (state.activeHandle) {
+                        TransformationHandle.BOTTOM_RIGHT -> elementBefore.copy(width = elementBefore.width + deltaX, height = elementBefore.height + deltaY)
+                        else -> elementBefore
+                    }
+                }
+                else -> elementBefore
+            }
+            _elements[index] = updatedElement
+            return
+        }
+
+        if (initialElementOffsets.isNotEmpty()) { // We are moving elements
+            val dragDelta = Offset(x, y) - start
+            state.selectedElementIds.forEach { id ->
+                val initialOffset = initialElementOffsets[id] ?: return@forEach
+                val newOffset = initialOffset + dragDelta
+                val snappedOffset = Offset(snap(newOffset.x), snap(newOffset.y))
+                
+                val index = _elements.indexOfFirst { it.id == id }
+                if (index == -1) return@forEach
+
+                val oldElement = _elements[index]
+                val updatedElement = when (oldElement) {
+                    is CanvasElement.Rect -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
+                    is CanvasElement.Circle -> oldElement.copy(centerX = snappedOffset.x, centerY = snappedOffset.y)
+                    is CanvasElement.StickyNote -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
+                    is CanvasElement.Text -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
+                    is CanvasElement.Image -> oldElement.copy(x = snappedOffset.x, y = snappedOffset.y)
+                    is CanvasElement.Path -> {
+                        val deltaX = snappedOffset.x - initialOffset.x
+                        val deltaY = snappedOffset.y - initialOffset.y
+                        oldElement.copy(points = oldElement.points.map { Point(it.x + deltaX, it.y + deltaY) })
+                    }
+                    is CanvasElement.Arrow -> {
+                        val deltaX = snappedOffset.x - initialOffset.x
+                        val deltaY = snappedOffset.y - initialOffset.y
+                        oldElement.copy(
+                            startX = snappedOffset.x,
+                            startY = snappedOffset.y,
+                            endX = oldElement.endX + deltaX,
+                            endY = oldElement.endY + deltaY
+                        )
+                    }
+                }
+                _elements[index] = updatedElement
+            }
+        } else { // We are drawing a selection box
+             _uiState.update { it.copy(selectionRect = Rect(start.x, start.y, x, y).normalize()) }
+        }
+    }
+
+    private fun broadcastCursor(x: Float, y: Float, color: Color) {
+        val currentTime = System.currentTimeMillis()
+        if (currentTime - lastCursorBroadcastTime >= CURSOR_BROADCAST_THROTTLE_MS) {
+            lastCursorBroadcastTime = currentTime
+            val state = _uiState.value
+            viewModelScope.launch {
+                canvasRepository.sendCursor(
+                    CursorPosition(
+                        userId = state.userId,
+                        roomId = state.roomId,
+                        userName = state.userName,
+                        x = x,
+                        y = y,
+                        color = color.toArgb()
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -641,13 +655,8 @@ class CanvasViewModel(
                 val afterMove = state.selectedElementIds.mapNotNull { id -> _elements.find { it.id == id } }
                 if (elementsBeforeMove != afterMove) {
                     pushAction(CanvasAction.Update(elementsBeforeMove.toList(), afterMove))
-                }
-
-                viewModelScope.launch {
-                    state.selectedElementIds.forEach { id ->
-                        _elements.find { it.id == id }?.let { element ->
-                            canvasRepository.updateElement(element)
-                        }
+                    viewModelScope.launch {
+                        afterMove.forEach { canvasRepository.updateElement(it) }
                     }
                 }
             } else if (state.selectionRect != null) {
@@ -665,17 +674,12 @@ class CanvasViewModel(
             return
         }
 
-        if (currentPathId != null) {
-            val index = _elements.indexOfFirst { it.id == currentPathId }
-            if (index != -1) {
-                val element = _elements[index]
-                if (element is CanvasElement.Path && element.points.size > 2) {
-                    val simplifiedPoints = AiUtils.simplifyPath(element.points, 1.5f)
-                    val updated = element.copy(points = simplifiedPoints)
-                    _elements[index] = updated
-                    viewModelScope.launch {
-                        canvasRepository.updateElement(updated)
-                    }
+        // Finalize drawing for new or modified elements
+        currentPathId?.let { id ->
+            val element = _elements.find { it.id == id }
+            if (element != null) {
+                viewModelScope.launch {
+                    canvasRepository.updateElement(element)
                 }
             }
         }
@@ -731,7 +735,7 @@ class CanvasViewModel(
         val state = _uiState.value
         viewModelScope.launch {
             try {
-                _uiState.update { it.copy(isLoading = true) }
+                _uiState.update { it.copy(isLoading = true, errorMessage = null) }
                 val url = canvasRepository.uploadImage(state.roomId, state.userId, byteArray)
                 val id = UUID.randomUUID().toString()
                 val newImage = CanvasElement.Image(
@@ -752,6 +756,7 @@ class CanvasViewModel(
                 canvasRepository.addElement(newImage)
             } catch (e: Exception) {
                 e.printStackTrace()
+                _uiState.update { it.copy(errorMessage = "Failed to upload image: ${e.localizedMessage}") }
             } finally {
                 _uiState.update { it.copy(isLoading = false) }
             }

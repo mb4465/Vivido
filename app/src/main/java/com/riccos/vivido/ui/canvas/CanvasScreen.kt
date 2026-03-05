@@ -75,9 +75,20 @@ fun CanvasScreen(
             val inputStream = context.contentResolver.openInputStream(it)
             val byteArray = inputStream?.readBytes()
             if (byteArray != null) {
-                viewModel.uploadImage(byteArray, 100f, 100f)
+                // Adjust position based on current pan offset so it appears in the center of the viewport
+                val centerX = -uiState.panOffset.x + (1000f / 2f) 
+                val centerY = -uiState.panOffset.y + (1000f / 2f)
+                viewModel.uploadImage(byteArray, centerX, centerY)
             }
         }
+    }
+
+    val pathCache = remember { mutableMapOf<String, Path>() }
+
+    LaunchedEffect(elements.size) {
+        // Optional: cleanup pathCache if it gets too large or if elements are deleted
+        val currentIds = elements.map { it.id }.toSet()
+        pathCache.keys.retainAll(currentIds)
     }
 
     LaunchedEffect(roomId) {
@@ -127,6 +138,13 @@ fun CanvasScreen(
                                 if (uiState.showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
                                 contentDescription = "Grid",
                                 tint = if (uiState.showGrid) VividGreen else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(onClick = { viewModel.toggleSnap() }) {
+                            Icon(
+                                if (uiState.snapToGrid) Icons.Rounded.SquareFoot else Icons.Rounded.Architecture,
+                                contentDescription = "Snap to Grid",
+                                tint = if (uiState.snapToGrid) VividOrange else MaterialTheme.colorScheme.onSurface
                             )
                         }
                         IconButton(onClick = { viewModel.toggleAiAssistant() }) {
@@ -293,176 +311,13 @@ fun CanvasScreen(
                         }
                 ) {
                     if (uiState.showGrid) {
-                        val gridSize = uiState.gridSize
-                        val startX = (-uiState.panOffset.x % gridSize) - gridSize
-                        val startY = (-uiState.panOffset.y % gridSize) - gridSize
-                        
-                        for (x in 0..size.width.toInt() step gridSize.toInt()) {
-                            drawLine(
-                                color = Color.LightGray.copy(alpha = 0.5f),
-                                start = Offset(x.toFloat() + startX % gridSize, 0f),
-                                end = Offset(x.toFloat() + startX % gridSize, size.height),
-                                strokeWidth = 1f
-                            )
-                        }
-                        for (y in 0..size.height.toInt() step gridSize.toInt()) {
-                            drawLine(
-                                color = Color.LightGray.copy(alpha = 0.5f),
-                                start = Offset(0f, y.toFloat() + startY % gridSize),
-                                end = Offset(size.width, y.toFloat() + startY % gridSize),
-                                strokeWidth = 1f
-                            )
-                        }
+                        drawGrid(uiState.gridSize, uiState.panOffset)
                     }
 
                     elements.forEach { element ->
-                        val isSelected = uiState.selectedElementIds.contains(element.id)
-                        when (element) {
-                            is CanvasElement.Path -> {
-                                if (element.points.size > 1) {
-                                    val path = androidx.compose.ui.graphics.Path().apply {
-                                        moveTo(element.points[0].x, element.points[0].y)
-                                        for (i in 1 until element.points.size) {
-                                            lineTo(element.points[i].x, element.points[i].y)
-                                        }
-                                    }
-                                    drawPath(
-                                        path = path,
-                                        color = Color(element.color),
-                                        style = Stroke(
-                                            width = element.strokeWidth,
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round
-                                        )
-                                    )
-                                    if (isSelected) {
-                                        drawPath(
-                                            path = path,
-                                            color = Color.Blue.copy(alpha = 0.5f),
-                                            style = Stroke(
-                                                width = element.strokeWidth + 4f,
-                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
-                                            )
-                                        )
-                                        if (uiState.selectedElementIds.size == 1) {
-                                            drawHandles(element)
-                                        }
-                                    }
-                                }
-                            }
-                            is CanvasElement.Rect -> {
-                                val rectColor = Color(element.color)
-                                drawRect(
-                                    color = rectColor,
-                                    topLeft = Offset(element.x, element.y),
-                                    size = Size(element.width, element.height),
-                                    style = Stroke(width = element.strokeWidth)
-                                )
-                                if (isSelected) {
-                                    drawRect(
-                                        color = Color.Blue,
-                                        topLeft = Offset(element.x - 4, element.y - 4),
-                                        size = Size(element.width + 8, element.height + 8),
-                                        style = Stroke(
-                                            width = 2f,
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
-                                        )
-                                    )
-                                    if (uiState.selectedElementIds.size == 1) {
-                                        drawHandles(element)
-                                    }
-                                }
-                            }
-                            is CanvasElement.Circle -> {
-                                drawCircle(
-                                    color = Color(element.color),
-                                    center = Offset(element.centerX, element.centerY),
-                                    radius = element.radius,
-                                    style = Stroke(width = element.strokeWidth)
-                                )
-                                if (isSelected) {
-                                    drawCircle(
-                                        color = Color.Blue,
-                                        center = Offset(element.centerX, element.centerY),
-                                        radius = element.radius + 4,
-                                        style = Stroke(
-                                            width = 2f,
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
-                                        )
-                                    )
-                                    if (uiState.selectedElementIds.size == 1) {
-                                        drawHandles(element)
-                                    }
-                                }
-                            }
-                            is CanvasElement.Arrow -> {
-                                drawArrow(element)
-                                if (isSelected) {
-                                    drawLine(
-                                        color = Color.Blue.copy(alpha = 0.5f),
-                                        start = Offset(element.startX, element.startY),
-                                        end = Offset(element.endX, element.endY),
-                                        strokeWidth = element.strokeWidth + 4f,
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
-                                    )
-                                    if (uiState.selectedElementIds.size == 1) {
-                                        drawHandles(element)
-                                    }
-                                }
-                            }
-                            is CanvasElement.Text -> {
-                                drawContext.canvas.nativeCanvas.drawText(
-                                    element.text,
-                                    element.x,
-                                    element.y,
-                                    android.graphics.Paint().apply {
-                                        color = element.color
-                                        textSize = element.fontSize * density.density
-                                    }
-                                )
-                                if (isSelected) {
-                                    drawRect(
-                                        color = Color.Blue,
-                                        topLeft = Offset(element.x, element.y - element.fontSize * density.density),
-                                        size = Size(200f, element.fontSize * density.density),
-                                        style = Stroke(width = 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f)))
-                                    )
-                                    if (uiState.selectedElementIds.size == 1) {
-                                        drawHandles(element)
-                                    }
-                                }
-                            }
-                            is CanvasElement.StickyNote -> {
-                                val sizePx = 150.dp.toPx()
-                                drawRect(
-                                    color = Color(element.backgroundColor),
-                                    topLeft = Offset(element.x, element.y),
-                                    size = Size(sizePx, sizePx)
-                                )
-                                drawContext.canvas.nativeCanvas.drawText(
-                                    element.text,
-                                    element.x + 10.dp.toPx(),
-                                    element.y + 30.dp.toPx(),
-                                    android.graphics.Paint().apply {
-                                        color = android.graphics.Color.BLACK
-                                        textSize = 14f * density.density
-                                    }
-                                )
-                                if (isSelected) {
-                                    drawRect(
-                                        color = Color.Blue,
-                                        topLeft = Offset(element.x - 2, element.y - 2),
-                                        size = Size(sizePx + 4, sizePx + 4),
-                                        style = Stroke(width = 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
-                                    )
-                                    if (uiState.selectedElementIds.size == 1) {
-                                        drawHandles(element)
-                                    }
-                                }
-                            }
-                            is CanvasElement.Image -> {
-                                // Handled in Composable overlay
-                            }
+                        drawElement(element, pathCache, density.density)
+                        if (uiState.selectedElementIds.contains(element.id)) {
+                            drawSelectionUI(element)
                         }
                     }
 
@@ -553,56 +408,26 @@ fun CanvasScreen(
     }
 }
 
-fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHandles(element: CanvasElement) {
-    val bounds = com.riccos.vivido.util.CollisionUtils.getElementBounds(element)
-    val handleSize = 8f
-    val handleColor = Color.White
-    val borderColor = Color.Blue
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGrid(gridSize: Float, panOffset: Offset) {
+    val startX = (-panOffset.x % gridSize) - gridSize
+    val startY = (-panOffset.y % gridSize) - gridSize
 
-    val corners = listOf(bounds.topLeft, bounds.topRight, bounds.bottomLeft, bounds.bottomRight)
-    corners.forEach { pos ->
-        drawCircle(color = borderColor, center = pos, radius = handleSize + 2f)
-        drawCircle(color = handleColor, center = pos, radius = handleSize)
-    }
-
-    // Rotation handle
-    val rotPos = Offset((bounds.left + bounds.right) / 2f, bounds.top - 40f)
-    drawLine(color = borderColor, start = Offset((bounds.left + bounds.right) / 2f, bounds.top), end = rotPos, strokeWidth = 2f)
-    drawCircle(color = borderColor, center = rotPos, radius = handleSize + 2f)
-    drawCircle(color = handleColor, center = rotPos, radius = handleSize)
-}
-
-fun androidx.compose.ui.graphics.drawscope.DrawScope.drawArrow(arrow: CanvasElement.Arrow) {
-    val start = Offset(arrow.startX, arrow.startY)
-    val end = Offset(arrow.endX, arrow.endY)
-    val color = Color(arrow.color)
-    val strokeWidth = arrow.strokeWidth
-
-    drawLine(
-        color = color,
-        start = start,
-        end = end,
-        strokeWidth = strokeWidth,
-        cap = StrokeCap.Round
-    )
-
-    val angle = atan2(end.y - start.y, end.x - start.x)
-    val headLen = 20f
-    val headAngle = PI / 6
-
-    val path = androidx.compose.ui.graphics.Path().apply {
-        moveTo(end.x, end.y)
-        lineTo(
-            (end.x - headLen * cos(angle - headAngle)).toFloat(),
-            (end.y - headLen * sin(angle - headAngle)).toFloat()
-        )
-        moveTo(end.x, end.y)
-        lineTo(
-            (end.x - headLen * cos(angle + headAngle)).toFloat(),
-            (end.y - headLen * sin(angle + headAngle)).toFloat()
+    for (x in 0..size.width.toInt() step gridSize.toInt()) {
+        drawLine(
+            color = Color.LightGray.copy(alpha = 0.3f),
+            start = Offset(x.toFloat() + startX % gridSize, 0f),
+            end = Offset(x.toFloat() + startX % gridSize, size.height),
+            strokeWidth = 1f
         )
     }
-    drawPath(path = path, color = color, style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
+    for (y in 0..size.height.toInt() step gridSize.toInt()) {
+        drawLine(
+            color = Color.LightGray.copy(alpha = 0.3f),
+            start = Offset(0f, y.toFloat() + startY % gridSize),
+            end = Offset(size.width, y.toFloat() + startY % gridSize),
+            strokeWidth = 1f
+        )
+    }
 }
 
 fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCursor(cursor: CursorPosition, density: Float) {

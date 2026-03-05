@@ -25,11 +25,11 @@ class ProfileRepository {
 
     suspend fun uploadAvatar(userId: String, byteArray: ByteArray): String = withContext(Dispatchers.IO) {
         val bucket = storage.from("avatars")
-        val fileName = "$userId-avatar.png"
-        bucket.upload(fileName, byteArray) {
+        val path = "$userId/avatar.png"
+        bucket.upload(path, byteArray) {
             upsert = true
         }
-        bucket.publicUrl(fileName)
+        bucket.publicUrl(path)
     }
 
     suspend fun deleteAccount(userId: String) = withContext(Dispatchers.IO) {

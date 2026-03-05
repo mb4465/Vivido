@@ -30,14 +30,9 @@ class RoomViewModel(private val repository: RoomRepository = RoomRepository()) :
             _error.value = null
             try {
                 val fetchedRooms = repository.getRooms(ownerId = ownerId, workspaceId = workspaceId, isArchived = isArchived)
-                if (fetchedRooms.isEmpty() && ownerId != null) {
-                    _rooms.value = getDummyRooms(ownerId)
-                } else {
-                    _rooms.value = fetchedRooms
-                }
+                _rooms.value = fetchedRooms
             } catch (e: Exception) {
                 _error.value = e.message
-                if (ownerId != null) _rooms.value = getDummyRooms(ownerId)
             } finally {
                 _isLoading.value = false
             }
@@ -58,15 +53,7 @@ class RoomViewModel(private val repository: RoomRepository = RoomRepository()) :
         viewModelScope.launch {
             try {
                 val fetchedWorkspaces = repository.getWorkspaces(ownerId)
-                if (fetchedWorkspaces.isEmpty()) {
-                    _workspaces.value = listOf(
-                        com.riccos.vivido.data.model.Workspace(id = "ws1", name = "Engineering", ownerId = ownerId),
-                        com.riccos.vivido.data.model.Workspace(id = "ws2", name = "Design", ownerId = ownerId),
-                        com.riccos.vivido.data.model.Workspace(id = "ws3", name = "Personal", ownerId = ownerId)
-                    )
-                } else {
-                    _workspaces.value = fetchedWorkspaces
-                }
+                _workspaces.value = fetchedWorkspaces
             } catch (e: Exception) {
                 _error.value = e.message
             }
